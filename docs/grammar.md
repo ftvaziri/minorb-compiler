@@ -70,9 +70,11 @@ statement ::= expression_statement
 
 expression ::= assignment_expression
 
-assignment_expression ::= logical_expression [ '=' assignment_expression ]
+assignment_expression ::= logical_or_expression [ '=' assignment_expression ]
 
-logical_expression ::= equality_expression { ('&&' | '||') equality_expression }
+logical_or_expression ::= logical_and_expression { '||' logical_and_expression }
+
+logical_and_expression ::= equality_expression { '&&' equality_expression }
 
 equality_expression ::= relational_expression
 { ('==' | '!=') relational_expression }
@@ -106,10 +108,9 @@ primary_expression ::= IDENT
                      | 'false'
                      | '(' expression ')'
 
-
 ## تحلیل گرامر و سازگاری با تحلیلگر نحوی
 
-روش تحلیل نحوی پروژه **بازگشتی نزولی (LL)** است و برای هر غیرپایانه‌ی گرامر یک تابع در parser نوشته می‌شود. بخش‌های زیر نشان می‌دهند گرامر بالا با این روش سازگار است.
+روش تحلیل نحوی پروژه **بازگشتی نزولی (LL)** است. برای غیرپایانه‌های اصلی گرامر یک تابع در parser نوشته شده و قاعده‌های کوچک‌تر داخل تابع قاعده‌ی والد پیاده شده‌اند. بخش‌های زیر نشان می‌دهند گرامر بالا با این روش سازگار است.
 
 ### ۱. بازگشت چپ
 
@@ -117,8 +118,8 @@ primary_expression ::= IDENT
 
 ### ۲. نیاز به دو توکن پیش‌نگری (LL(2)) در `block_item`
 
-در قاعده‌ی `block_item`، هر دو گزینه‌ی `local_declaration` (مثل `x: integer;`) و `statement` (مثل `x = 5;`) می‌توانند با `IDENT` شروع شوند، پس با یک توکن پیش‌نگری نمی‌توان یکی را انتخاب کرد. parser توکن دوم را هم نگاه می‌کند: اگر `:` باشد، یک اعلان محلی است و در غیر این صورت یک دستور. این تنها نقطه‌ای در گرامر است که LL(1) کافی نیست و بقیه‌ی گرامر LL(1) است.
+در قاعده‌ی `block_item`، هر دو گزینه‌ی `local_declaration` (مثل `x: integer;`) و `statement` (مثل `x = 5;`) می‌توانند با `IDENT` شروع شوند، پس با یک توکن پیش‌نگری نمی‌توان یکی را انتخاب کرد. parser توکن دوم را هم نگاه می‌کند: اگر `:` باشد، یک اعلان محلی است و در غیر این صورت یک دستور. گرامر در دو نقطه LL(1) نیست: همین `block_item`، و else معلق (بخش ۳).
 
 ### ۳. مبهم بودن else معلق (dangling else)
 
-قاعده‌ی `if_statement` از نظر صوری مبهم است: در `if (a) if (b) x; else y;` هم می‌توان `else` را به `if` داخلی چسباند و هم به `if` بیرونی. این تعارض، یک تعارض FOLLOW است، چون `else` عضو FOLLOW غیرپایانه‌ی `statement` هم هست. قاعده‌ی انتخاب‌شده این است که **`else` به نزدیک‌ترین `if` که `else` ندارد می‌چسبد**. در پیاده‌سازی، بعد از تجزیه‌ی دستور داخلی `if`، اگر توکن بعدی `else` باشد، parser حریصانه آن را همان‌جا مصرف می‌کند و این قاعده خودبه‌خود اعمال می‌شود.
+قاعده‌ی `if_statement` از نظر صوری مبهم است: در `if (a) if (b) x; else y;` هم می‌توان `else` را به `if` داخلی چسباند و هم به `if` بیرونی. این تعارض، یک تعارض FIRST/FOLLOW است، چون `else` هم در FIRST بخش اختیاری `[ 'else' statement ]` و هم در FOLLOW آن قرار دارد. قاعده‌ی انتخاب‌شده این است که **`else` به نزدیک‌ترین `if` که `else` ندارد می‌چسبد**. در پیاده‌سازی، بعد از تجزیه‌ی دستور داخلی `if`، اگر توکن بعدی `else` باشد، parser حریصانه آن را همان‌جا مصرف می‌کند و این قاعده خودبه‌خود اعمال می‌شود.
