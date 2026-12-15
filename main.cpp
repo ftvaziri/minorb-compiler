@@ -1,8 +1,10 @@
+#include <fstream>
 #include <iostream>
+#include <iterator>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
-#include <fstream>
 
 #include "src/lexer/Lexer.h"
 #include "src/lexer/Diagnostic.h"
@@ -13,61 +15,10 @@
 #include "src/highlighter/AnsiRenderer.h"
 #include "src/highlighter/HtmlRenderer.h"
 
+namespace {
 
-
-// چاپ Diagnosticها
-void printDiagnostics(
-    const std::string& title,
-    const std::vector<Diagnostic>& diagnostics
-) {
-    std::cout << "\n--- " << title << " ---\n";
-
-    if (diagnostics.empty()) {
-        std::cout << "No diagnostics.\n";
-        return;
-    }
-
-    for (const auto& diagnostic : diagnostics) {
-        std::cout
-            << "[" << diagnostic.location.line
-            << ":" << diagnostic.location.col << "] "
-            << diagnostic.message << "\n";
-    }
-}
-
-// اجرای Lexer و Parser و چاپ نتیجه
-void runParserTest(
-    const std::string& testName,
-    const std::string& source
-) {
-    std::cout << "\n\n========================================\n";
-    std::cout << "TEST: " << testName << "\n";
-    std::cout << "========================================\n";
-
-    // Lexer
-    Lexer lexer(source, "test.bminor");
-    std::vector<Token> tokens = lexer.tokenize();
-
-    // Parser
-    Parser parser(std::move(tokens));
-    std::unique_ptr<Node> ast = parser.parse();
-
-    // AST
-    std::cout << "\n--- AST ---\n";
-
-    if (ast) {
-        dumpAst(*ast, std::cout);
-    } else {
-        std::cout << "AST is null.\n";
-    }
-
-    // Diagnostics
-    printDiagnostics("Lexer Diagnostics", lexer.diagnostics());
-    printDiagnostics("Parser Diagnostics", parser.diagnostics());
-}
-
-void testHighlighter() {
-    std::string source = R"(
+// Built-in example, used when no input file is given.
+const char* const kDemoSource = R"(
 main: function integer () = {
     x: integer = 10;
     y: integer = f(g(x));
@@ -75,11 +26,143 @@ main: function integer () = {
 }
 )";
 
-    // 1. Lexical Analysis
-    Lexer lexer(source, "test.minorb");
+struct Options {
+    std::string inputPath;                 // empty -> built-in demo
+    std::string htmlPath = "output.html";
+    bool noAnsi = false;
+    bool showTokens = false;
+    bool showAst = false;
+    bool help = false;
+};
+
+void printUsage(std::ostream& out) {
+    out << "Usage: minorb [options] [source-file]\n"
+           "\n"
+           "With no source file, a built-in example is highlighted.\n"
+           "\n"
+           "Options:\n"
+           "  --html <path>   Write HTML output to <path> (default: output.html)\n"
+           "  --no-ansi       Do not print the ANSI-colored source to stdout\n"
+           "  --tokens        Print every token with its highlight category\n"
+           "  --ast           Print the AST\n"
+           "  -h, --help      Show this help\n"
+           "\n"
+           "Exit codes: 0 ok, 1 lexical/syntax errors found, 2 cannot read input,\n"
+           "            3 cannot write HTML output, 4 bad command line.\n";
+}
+
+bool parseArgs(int argc, char* argv[], Options& opts) {
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+
+        if (arg == "-h" || arg == "--help") {
+            opts.help = true;
+        } else if (arg == "--no-ansi") {
+            opts.noAnsi = true;
+        } else if (arg == "--tokens") {
+            opts.showTokens = true;
+        } else if (arg == "--ast") {
+            opts.showAst = true;
+        } else if (arg == "--html") {
+            if (i + 1 >= argc) {
+                std::cerr << "error: --html requires a path\n";
+                return false;
+            }
+            opts.htmlPath = argv[++i];
+        } else if (!arg.empty() && arg[0] == '-') {
+            std::cerr << "error: unknown option '" << arg << "'\n";
+            return false;
+        } else if (opts.inputPath.empty()) {
+            opts.inputPath = arg;
+        } else {
+            std::cerr << "error: more than one input file given\n";
+            return false;
+        }
+    }
+    return true;
+}
+
+bool readFile(const std::string& path, std::string& contents) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in.is_open()) {
+        return false;
+    }
+    contents.assign(std::istreambuf_iterator<char>(in),
+                    std::istreambuf_iterator<char>());
+    return true;
+}
+
+const char* categoryName(HighlightClass category) {
+    switch (category) {
+        case HighlightClass::Keyword:   return "Keyword";
+        case HighlightClass::Type:      return "Type";
+        case HighlightClass::Function:  return "Function";
+        case HighlightClass::Variable:  return "Variable";
+        case HighlightClass::Literal:   return "Literal";
+        case HighlightClass::Operator:  return "Operator";
+        case HighlightClass::Delimiter: return "Delimiter";
+        case HighlightClass::Comment:   return "Comment";
+        case HighlightClass::Error:     return "Error";
+        case HighlightClass::Plain:     return "Plain";
+    }
+    return "Plain";
+}
+
+void printDiagnostics(const std::vector<Diagnostic>& diagnostics,
+                      const std::string& kind,
+                      const std::string& fallbackFile) {
+    for (const auto& d : diagnostics) {
+        const std::string& file =
+            d.location.filename.empty() ? fallbackFile : d.location.filename;
+        std::cerr << file << ":" << d.location.line << ":" << d.location.col
+                  << ": " << kind << " error: " << d.message << "\n";
+    }
+}
+
+void printTokens(const std::vector<HighlightedToken>& highlighted) {
+    for (const auto& item : highlighted) {
+        if (item.category == HighlightClass::Plain) {
+            continue;   // skip whitespace
+        }
+        std::cout << item.token.location.line << ":" << item.token.location.col
+                  << "  " << item.token.lexeme << " -> "
+                  << categoryName(item.category) << "\n";
+    }
+}
+
+} // namespace
+
+int main(int argc, char* argv[]) {
+    Options opts;
+    if (!parseArgs(argc, argv, opts)) {
+        printUsage(std::cerr);
+        return 4;
+    }
+    if (opts.help) {
+        printUsage(std::cout);
+        return 0;
+    }
+
+    // Input
+    std::string source;
+    std::string filename;
+
+    if (opts.inputPath.empty()) {
+        source = kDemoSource;
+        filename = "demo.minorb";
+    } else {
+        filename = opts.inputPath;
+        if (!readFile(filename, source)) {
+            std::cerr << "error: cannot read '" << filename << "'\n";
+            return 2;
+        }
+    }
+
+    // 1. Lexical analysis
+    Lexer lexer(source, filename);
     std::vector<Token> tokens = lexer.tokenize();
 
-    // 2. Parsing
+    // 2. Parsing (the parser gets a copy; the highlighter needs the full stream)
     Parser parser(tokens);
     std::unique_ptr<Node> ast = parser.parse();
 
@@ -88,164 +171,38 @@ main: function integer () = {
     std::vector<HighlightedToken> highlighted =
         highlighter.highlight(tokens, ast.get());
 
-    // 4. ANSI Rendering
-    AnsiRenderer renderer;
+    // 4. Diagnostics
+    printDiagnostics(lexer.diagnostics(), "lexical", filename);
+    printDiagnostics(parser.diagnostics(), "syntax", filename);
+    const bool hasErrors =
+        !lexer.diagnostics().empty() || !parser.diagnostics().empty();
 
-    std::string coloredOutput = renderer.render(highlighted);
-
-    std::cout << "\n--- ANSI Highlighter Output ---\n";
-    std::cout << coloredOutput << '\n';
-
-    // 5. Print results
-    std::cout << "\n--- Highlighter Test ---\n";
-
-    for (const auto& item : highlighted) {
-        std::cout << item.token.lexeme
-                  << " -> ";
-
-        switch (item.category) {
-            case HighlightClass::Keyword:
-                std::cout << "Keyword";
-                break;
-
-            case HighlightClass::Type:
-                std::cout << "Type";
-                break;
-
-            case HighlightClass::Function:
-                std::cout << "Function";
-                break;
-
-            case HighlightClass::Variable:
-                std::cout << "Variable";
-                break;
-
-            case HighlightClass::Literal:
-                std::cout << "Literal";
-                break;
-
-            case HighlightClass::Operator:
-                std::cout << "Operator";
-                break;
-
-            case HighlightClass::Delimiter:
-                std::cout << "Delimiter";
-                break;
-
-            case HighlightClass::Comment:
-                std::cout << "Comment";
-                break;
-
-            case HighlightClass::Error:
-                std::cout << "Error";
-                break;
-
-            case HighlightClass::Plain:
-                std::cout << "Plain";
-                break;
-        }
-
-        std::cout << '\n';
+    // 5. Optional dumps
+    if (opts.showAst && ast) {
+        std::cout << "--- AST ---\n";
+        dumpAst(*ast, std::cout);
+    }
+    if (opts.showTokens) {
+        std::cout << "--- Tokens ---\n";
+        printTokens(highlighted);
     }
 
-    HtmlRenderer htmlRenderer;
+    // 6. ANSI output
+    if (!opts.noAnsi) {
+        AnsiRenderer ansi;
+        std::cout << ansi.render(highlighted) << '\n';
+    }
 
-std::string htmlOutput = htmlRenderer.render(highlighted);
-
-std::ofstream htmlFile("output.html");
-
-if (htmlFile.is_open()) {
-    htmlFile << htmlOutput;
+    // 7. HTML output
+    HtmlRenderer html;
+    std::ofstream htmlFile(opts.htmlPath, std::ios::binary);
+    if (!htmlFile.is_open()) {
+        std::cerr << "error: cannot write '" << opts.htmlPath << "'\n";
+        return 3;
+    }
+    htmlFile << html.render(highlighted);
     htmlFile.close();
+    std::cout << "HTML output saved to " << opts.htmlPath << "\n";
 
-    std::cout << "HTML output saved to output.html\n";
-} else {
-    std::cerr << "Failed to create HTML file\n";
-}
-}
-
-int main() {
-//     // 1. برنامه معتبر
-//     const std::string validProgram = R"(
-// square: function integer (x: integer) = {
-//     return x ^ 2;
-// }
-
-// main: function integer () = {
-//     x: integer = 10;
-
-//     if (x > 5) {
-//         print square(x);
-//     } else {
-//         print 0;
-//     }
-
-//     return 0;
-// }
-// )";
-
-
-//     // 2. Dangling Else
-//     const std::string danglingElse = R"(
-// main: function integer () = {
-//     if (true)
-//         if (false)
-//             print 1;
-//         else
-//             print 2;
-
-//     return 0;
-// }
-// )";
-
-
-//     // 3. جا افتادن Semicolon
-//     const std::string missingSemicolon = R"(
-// main: function integer () = {
-//     x: integer = 10
-//     return 0;
-// }
-// )";
-
-
-//     // 4. جا افتادن آکولاد بسته
-//     const std::string missingBrace = R"(
-// main: function integer () = {
-//     return 0;
-// )";
-
-
-//     // 5. تعریف تابع داخل یک Block
-//     const std::string nestedFunction = R"(
-// main: function integer () = {
-//     inner: function integer () = {
-//         return 1;
-//     }
-
-//     return 0;
-// }
-// )";
-
-
-//     // 6. ورودی خالی
-//     const std::string emptyInput = "";
-
-
-//     // اجرای تست‌ها
-//     runParserTest("Valid Program", validProgram);
-
-//     runParserTest("Dangling Else", danglingElse);
-
-//     runParserTest("Missing Semicolon", missingSemicolon);
-
-//     runParserTest("Missing Closing Brace", missingBrace);
-
-//     runParserTest("Function Inside Block", nestedFunction);
-
-//     runParserTest("Empty Input", emptyInput);
-
-    testHighlighter();
-
-
-    return 0;
+    return hasErrors ? 1 : 0;
 }
