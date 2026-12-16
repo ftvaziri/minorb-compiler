@@ -1,0 +1,11 @@
+// sample
+square: function integer (n: integer) = {
+    return n * n;
+}
+
+main: function integer () = {
+    x: integer = 10;
+    y: integer = square(x);
+    print "result:", y;
+    return 0;
+}
